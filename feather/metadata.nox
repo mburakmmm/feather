@@ -1,2 +1,2 @@
 import metadata
-from metadata import Column, Table, col_int, col_str, col_float, col_bool, table, validate_identifier, TYPE_INTEGER, TYPE_TEXT, TYPE_REAL, TYPE_BOOLEAN
+from metadata import Column, Table, ColumnType, col_int, col_str, col_float, col_bool, table, validate_identifier, TYPE_INTEGER, TYPE_TEXT, TYPE_REAL, TYPE_BOOLEAN

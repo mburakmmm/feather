@@ -5,6 +5,29 @@ from errors import IdentifierError, QueryBuildError
 import value
 from value import Value, val_int, val_str, val_float, val_bool, val_null
 
+__all__: list[str] = [
+    "TYPE_INTEGER",
+    "TYPE_TEXT",
+    "TYPE_REAL",
+    "TYPE_BOOLEAN",
+    "ColumnType",
+    "validate_identifier",
+    "assert_valid_identifier",
+    "Column",
+    "col_int",
+    "col_str",
+    "col_float",
+    "col_bool",
+    "Table",
+    "table"
+]
+
+enum ColumnType:
+    Integer
+    Text
+    Real
+    Boolean
+
 TYPE_INTEGER: int = 1
 TYPE_TEXT: int = 2
 TYPE_REAL: int = 3
@@ -51,6 +74,17 @@ class Column:
         self.is_auto_increment = is_auto_increment
         self.is_unique = is_unique
         self.default_val = default_val
+
+    def type_enum(self: Column) -> ColumnType:
+        match self.data_type:
+            case 1:
+                return ColumnType.Integer
+            case 3:
+                return ColumnType.Real
+            case 4:
+                return ColumnType.Boolean
+            case _:
+                return ColumnType.Text
 
 def col_int(name: str, is_pk: bool = False, is_null: bool = False, is_auto: bool = False) -> Column:
     return Column(name, TYPE_INTEGER, is_pk, is_null, is_auto, False, None)

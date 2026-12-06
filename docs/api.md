@@ -276,3 +276,20 @@ Executes an upsert operation. Emits `ON CONFLICT (...) DO UPDATE SET ...` / `DO 
 ### Exception Cause Chaining & Encapsulation
 - Wrapped driver, JSON, path, transaction, and migration errors propagate the root `Exception.cause` via `raise ... from e` and bare `raise`.
 - Public module APIs in `errors`, `types`, `mapper`, `reflect_schema`, `pool`, and `migrations` are compile-time guarded via `__all__`.
+
+---
+
+## v0.5.0 Additions (Nox 2.2.194 Flat Enums, Complete `__all__` & `nox.decimal` Bridge)
+
+### Zero-Allocation Flat Enums (`v2.2.61+`)
+- `enum DialectKind` (`Sqlite`, `Postgres`, `Mysql`), `Dialect.kind_enum() -> DialectKind`, `dialect_from_kind(k: DialectKind) -> Dialect`.
+- `enum ColumnType` (`Integer`, `Text`, `Real`, `Boolean`), `Column.type_enum() -> ColumnType`.
+- `enum OrderDir` (`Asc`, `Desc`), `SelectQuery.order_dir(col: str, dir: OrderDir) -> SelectQuery`.
+- `enum TxState` (`Idle`, `Active`, `Committed`, `RolledBack`, `Failed`), `Transaction.state_enum() -> TxState`.
+
+### `nox.decimal` Interop (`v2.2.158`)
+- `Decimal.to_nox_decimal() -> nox.decimal.Decimal`: Converts Feather SQL `Decimal` to arbitrary-precision `nox.decimal.Decimal` for fast exact arithmetic (raises `MappingError` with `DecimalError` cause on invalid input).
+- `from_nox_decimal(d: nox.decimal.Decimal) -> Decimal`: Wraps a computed `nox.decimal.Decimal` back into a Feather `Decimal` value.
+
+### Complete Module Visibility
+- Every Feather module (`errors`, `types`, `value`, `metadata`, `dialects`, `query`, `mapper`, `reflect_schema`, `session`, `transaction`, `pool`, `migrations`, `relations`, `feather`) enforces its public surface via `__all__`.

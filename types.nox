@@ -5,10 +5,13 @@ from errors import MappingError
 import nox.strings
 import nox.json
 from nox.json import JsonError
+import nox.decimal
+from nox.decimal import DecimalError
 
 __all__: list[str] = [
     "Decimal",
     "decimal",
+    "from_nox_decimal",
     "DateTime",
     "datetime",
     "parse_iso_datetime",
@@ -63,8 +66,17 @@ class Decimal:
     def equals(self: Decimal, other: Decimal) -> bool:
         return self.raw == other.raw
 
+    def to_nox_decimal(self: Decimal) -> nox.decimal.Decimal:
+        try:
+            return nox.decimal.parse(self.raw)
+        except DecimalError as e:
+            raise MappingError("failed converting Decimal to nox.decimal: " + e.message) from e
+
 def decimal(raw: str) -> Decimal:
     return Decimal(raw)
+
+def from_nox_decimal(d: nox.decimal.Decimal) -> Decimal:
+    return Decimal(str(d))
 
 # ---------------------------------------------------------------------------
 # 2. DateTime (ISO-8601 UTC timestamp representation)

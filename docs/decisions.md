@@ -133,3 +133,12 @@
   4. Enforce compile-time module encapsulation via `__all__` on pure-function/class modules (`errors`, `types`, `mapper`, `reflect_schema`, `pool`, `migrations`); omit `__all__` on constant/enum-exporting modules (`value`, `metadata`, `dialects`, `query`, `session`, `relations`) until `noxc` allows constants/enums in `__all__`.
   5. Expose `Session.execute_script(sql)` for multi-statement `;`-delimited DDL/migration scripts built on `nox.sqlite` `2.1.195+` while keeping parameterized CRUD strictly in `execute_raw`/`query_raw`.
 - **Consequences:** Faster pure-Nox JSON model encoding/field access, lossless error cause chains, cleaner pattern-matched dispatch, and stricter module hygiene.
+
+## ADR 018: Flat Zero-Allocation Companion Enums, Complete `__all__` Enforcement, and `nox.decimal` Bridge
+
+- **Context:** Nox `2.2.61` compiles pure-variant enums into allocation-free scalar tags, `2.2.63` extended `__all__` to module constants and facade re-exports plus field context managers (`with self.guard`), and `2.2.158` delivered fast 128-bit/SIMD paths in pure-Nox `nox.decimal`.
+- **Decision:**
+  1. Introduce additive zero-allocation flat enums (`DialectKind`, `ColumnType`, `OrderDir`, `TxState`) with conversion helpers (`kind_enum()`, `dialect_from_kind()`, `type_enum()`, `SelectQuery.order_dir()`, `state_enum()`) while keeping every integer constant (`DIALECT_*`, `TYPE_*`, `ORDER_*`, `TX_STATE_*`) intact for 100% backward compatibility.
+  2. Enforce complete `__all__` boundaries across all Feather modules (`value`, `metadata`, `dialects`, `query`, `session`, `transaction`, `relations`, `feather`) in addition to the existing pure-function/class modules.
+  3. Add pure-Nox `Decimal.to_nox_decimal()` and `from_nox_decimal()` helpers (`types.nox`) bridging Feather's lossless SQL `Decimal` representation with fast `nox.decimal.Decimal` arithmetic.
+- **Consequences:** Type-safe zero-allocation enum ergonomics, airtight compile-time API visibility across the entire package, and fast exact decimal math with zero C-library lock-in.

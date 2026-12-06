@@ -1,0 +1,78 @@
+# tests/integration/sqlite_nul_and_json_depth_test.nox — Tests SQLite embedded NUL text fidelity (v2.2.63), JSON nesting limit (v2.2.152), and `with self.field as s:` (v2.2.63).
+
+import nox.test
+import nox.strings
+from feather import (
+    ConnectionPool,
+    PoolLease,
+    create_sqlite_pool,
+    Session,
+    Table,
+    col_int,
+    col_str,
+    table,
+    val_int,
+    val_str,
+    open_sqlite_memory,
+    row_get_str,
+    json_parse,
+    MappingError
+)
+from nox.db import Row
+
+# 1. SQLite embedded NUL text fidelity (v2.2.63 sqlite3_column_bytes)
+s: Session = open_sqlite_memory()
+rows: list[Row] = s.query_raw("SELECT CAST(X'610062' AS TEXT)", [])
+nox.test.assert_eq_int(len(rows), 1, "1 row returned from CAST(X'610062' AS TEXT)")
+txt: str = row_get_str(rows[0], 0)
+nox.test.assert_eq_int(len(txt), 3, "SQLite text does not truncate at embedded NUL byte")
+nox.test.assert_eq_int(nox.strings.byte_at(txt, 0), 97, "first byte is 'a'")
+nox.test.assert_eq_int(nox.strings.byte_at(txt, 1), 0, "second byte is embedded NUL (0)")
+nox.test.assert_eq_int(nox.strings.byte_at(txt, 2), 98, "third byte is 'b'")
+s.close()
+
+# 2. JSON nesting depth limit (>32) yields clear depth error via MappingError.cause (v2.2.152)
+deep_json: str = ""
+d_i: int = 0
+while d_i < 40:
+    deep_json = deep_json + "["
+    d_i = d_i + 1
+deep_json = deep_json + "1"
+d_j: int = 0
+while d_j < 40:
+    deep_json = deep_json + "]"
+    d_j = d_j + 1
+
+depth_caught: bool = False
+try:
+    _ = json_parse(deep_json)
+except MappingError as e_depth:
+    depth_caught = True
+    nox.test.assert_true("nesting depth exceeds 32" in e_depth.cause, "MappingError.cause preserves nox.json depth limit diagnostic")
+nox.test.assert_true(depth_caught, "40-deep JSON raises MappingError")
+
+# 3. Context manager on class field: `with self.guard as leased:` (v2.2.63)
+class RepoService:
+    guard: PoolLease
+    tbl: Table
+
+    def __init__(self, cp: ConnectionPool, tbl: Table) -> None:
+        self.guard = cp.lease()
+        self.tbl = tbl
+
+    def setup_and_count(self) -> int:
+        with self.guard as leased:
+            leased.create_table(self.tbl)
+            _ = leased.insert(self.tbl, {"id": val_int(10), "name": val_str("field-with")})
+            return leased.count(self.tbl)
+
+svc_pool: ConnectionPool = create_sqlite_pool(":memory:", 2)
+svc_tbl: Table = table("svc_items", [col_int("id", True), col_str("name")])
+svc: RepoService = RepoService(svc_pool, svc_tbl)
+nox.test.assert_eq_int(svc_pool.in_use_count(), 1, "PoolLease acquired in RepoService")
+cnt: int = svc.setup_and_count()
+nox.test.assert_eq_int(cnt, 1, "RepoService inserted and counted 1 row inside `with self.guard`")
+nox.test.assert_eq_int(svc_pool.in_use_count(), 0, "PoolLease released automatically after `with self.guard`")
+svc_pool.close_all()
+
+print("sqlite_nul_and_json_depth_test passed")

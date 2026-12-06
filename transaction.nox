@@ -1,2 +1,22 @@
 import session
-from session import Transaction, begin_transaction, TX_STATE_IDLE, TX_STATE_ACTIVE, TX_STATE_COMMITTED, TX_STATE_ROLLED_BACK, TX_STATE_FAILED
+from session import (
+    Transaction,
+    begin_transaction,
+    TxState,
+    TX_STATE_IDLE,
+    TX_STATE_ACTIVE,
+    TX_STATE_COMMITTED,
+    TX_STATE_ROLLED_BACK,
+    TX_STATE_FAILED
+)
+
+__all__: list[str] = [
+    "Transaction",
+    "begin_transaction",
+    "TxState",
+    "TX_STATE_IDLE",
+    "TX_STATE_ACTIVE",
+    "TX_STATE_COMMITTED",
+    "TX_STATE_ROLLED_BACK",
+    "TX_STATE_FAILED"
+]

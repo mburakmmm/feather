@@ -1,0 +1,70 @@
+# tests/unit/complete_visibility_test.nox — Verifies __all__ exports across all modules, nox.decimal interop, and SqlValue arm-scoped match.
+
+import nox.test
+import nox.decimal
+
+from errors import FeatherError, classify_driver_error
+from types import Decimal, decimal, from_nox_decimal, json_parse
+from value import SqlValue, Value, val_int, val_str, from_sql_value, VAL_INT
+from metadata import ColumnType, col_int, col_str, table, TYPE_INTEGER
+from dialects import DialectKind, dialect_from_kind, sqlite_dialect, DIALECT_SQLITE
+from query import OrderDir, select_all, eq, ORDER_ASC
+from mapper import Model, row_get_int, json_pos_get_str
+from reflect_schema import reflect_table
+from session import Session, Transaction, TxState, TX_STATE_IDLE
+from transaction import begin_transaction, TX_STATE_ACTIVE
+from pool import ConnectionPool, PoolLease, create_sqlite_pool
+from migrations import Migration, MigrationManager, migration
+from relations import Relation, RelationLoader, has_many, BATCH_CHUNK_SIZE
+from feather import open_sqlite_memory, DialectKind as FeatherDialectKind, OrderDir as FeatherOrderDir, TxState as FeatherTxState
+
+# 1. Verify all module exports & facade re-exports work under strict __all__
+d_kind: FeatherDialectKind = sqlite_dialect().kind_enum()
+nox.test.assert_true(d_kind == DialectKind.Sqlite, "feather.__all__ re-exports DialectKind and dialects.__all__")
+nox.test.assert_true(BATCH_CHUNK_SIZE == 500, "relations.__all__ exports constant BATCH_CHUNK_SIZE")
+nox.test.assert_true(TYPE_INTEGER == 1, "metadata.__all__ exports constant TYPE_INTEGER")
+nox.test.assert_true(DIALECT_SQLITE == 1, "dialects.__all__ exports constant DIALECT_SQLITE")
+nox.test.assert_true(ORDER_ASC == 1, "query.__all__ exports constant ORDER_ASC")
+nox.test.assert_true(VAL_INT == 1, "value.__all__ exports constant VAL_INT")
+nox.test.assert_true(TX_STATE_IDLE == 0 and TX_STATE_ACTIVE == 1, "session/transaction __all__ export TX_STATE_* constants")
+
+# 2. Verify Decimal <-> nox.decimal.Decimal lossless financial arithmetic round-trip
+def _verify_decimal_and_match() -> None:
+    p1: Decimal = decimal("19.95")
+    p2: Decimal = decimal("0.05")
+    sum_nox: nox.decimal.Decimal = p1.to_nox_decimal() + p2.to_nox_decimal()
+    roundtrip: Decimal = from_nox_decimal(sum_nox)
+    nox.test.assert_eq_str(roundtrip.to_string(), "20.00", "Decimal <-> nox.decimal addition stays exact")
+
+    # 3. Verify SqlValue arm-scoped match binding reuse (`v` across different payload types)
+    items: list[SqlValue] = [
+        SqlValue.Integer(7),
+        SqlValue.Float(2.5),
+        SqlValue.Text("ok"),
+        SqlValue.Boolean(True),
+        SqlValue.Null
+    ]
+    out: list[str] = []
+    for sv in items:
+        match sv:
+            case SqlValue.Integer(v):
+                out.append("i:" + str(v))
+            case SqlValue.Float(v):
+                out.append("f:" + str(v))
+            case SqlValue.Text(v):
+                out.append("s:" + v)
+            case SqlValue.Boolean(v):
+                if v:
+                    out.append("b:true")
+                else:
+                    out.append("b:false")
+            case SqlValue.Null:
+                out.append("null")
+    nox.test.assert_eq_int(len(out), 5, "all 5 SqlValue variants matched")
+    nox.test.assert_eq_str(out[0], "i:7", "SqlValue.Integer arm binding")
+    nox.test.assert_eq_str(out[2], "s:ok", "SqlValue.Text arm binding")
+    nox.test.assert_eq_str(out[3], "b:true", "SqlValue.Boolean arm binding")
+    nox.test.assert_eq_str(out[4], "null", "SqlValue.Null matched")
+
+_verify_decimal_and_match()
+print("complete_visibility_test passed")

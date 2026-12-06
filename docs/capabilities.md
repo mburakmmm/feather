@@ -2,7 +2,7 @@
 
 ## 1. Compiler and Runtime Environment
 
-- **Compiler Version:** `noxc 2.2.38` (validated against Nox 2.2.38 language, stdlib & ARC improvements; prior baselines: `2.0.27`, `2.1.186`)
+- **Compiler Version:** `noxc 2.2.194` (validated against Nox 2.2.194 language, stdlib & runtime improvements; prior baselines: `2.0.27`, `2.1.186`, `2.2.38`)
 - **Architecture:** Hosted (macOS / Linux / Windows) + Pure-Nox Portable Subset (WASM / Mobile AST & SQL generation)
 - **Standard Library Path:** `~/.nox-lang/lib/nox/stdlib/nox/`
 - **Runtime Object:** `noxrt.o` with POSIX & C runtime shims
@@ -11,20 +11,22 @@
 
 | Feature | Status | Evidence / Notes |
 | ------- | ------ | ---------------- |
-| Generic Classes `class Box[T]` | Supported | Verified via `Model[T]`. Inline generic return values (e.g. `s.insert(tbl, model.encode(w))`) compile and run cleanly on `noxc 2.2.38` (`compiler_regression_2_2_test.nox`). |
+| Generic Classes `class Box[T]` | Supported | Verified via `Model[T]`. Inline generic return values (e.g. `s.insert(tbl, model.encode(w))`) compile and run cleanly (`compiler_regression_2_2_test.nox`). |
 | Generic Methods `def method[T](self, x: T) -> T` | Supported | Verified on `Session` (`find_all[T]`, `stream[T]`, `stream_keyset[T]`). Explicit `[T]` calls require positional arguments. |
 | Generic Functions `def fn[T](x: T)` | Supported (with direct import) | `dataclass_model[T]` and `reflect_dataclass_model[T]` compile cleanly when imported from `mapper` / `reflect_schema` and called with positional arguments. |
 | Union Types `T \| None` & Narrowing | Supported | Supports local `if var is not None:`, `and`/`or` expressions (`2.1.195`), and attribute-path narrowing (`if obj.field is not None:` for pointer-backed optionals in `2.2.37`). |
-| Tagged Unions (`enum`) & Scalar `match` | Supported | Verified via `enum SqlValue` AND scalar `match` (`int`, `str`, `bool` in `errors.nox`, `dialects.nox`, `mapper.nox`, `reflect_schema.nox`, `value.nox` — LLVM lowered to jump tables in `2.2.38`). |
-| Context Managers (`with`) & `__del__` | Supported | Verified on `Transaction`, `PoolLease`, and compound `with cp.lease() as s, s.transaction() as tx:` (`2.2.21` same-line collision fix). |
+| Flat Zero-Allocation & Tagged Enums (`enum`) + Scalar `match` | Supported | Pure-variant flat enums (`DialectKind`, `ColumnType`, `OrderDir`, `TxState`) compile as allocation-free scalar tags (`v2.2.61`). Payload enum `SqlValue` + scalar `match` (`int`, `str`, `bool`) and arm-scoped `match` bindings (`v2.2.63`) verified in `flat_enums_test.nox` & `complete_visibility_test.nox`. |
+| Context Managers (`with`) & `__del__` | Supported | Verified on `Transaction`, `PoolLease`, `with self.guard as ...:` (`v2.2.63`), and compound `with cp.lease() as s, s.transaction() as tx:` (`2.2.21`). |
 | Iterators & Generators (`yield` / `Iterator[T]`) | Supported | Verified on `Session.stream`, `stream_rows`, and `stream_keyset` with lazy iteration and early `break`. |
 | Variadic & Keyword-Only Parameters | Supported | Verified in `in_vals`, `select_cols`, `group_by_cols`, `paginate`, `run_in_tx`, `update_fields`. |
 | `@dataclass`, `@derive("copy", "json")`, `nox.reflect` | Supported | Verified with custom `@table`, `@primary_key`, `@auto_increment`, `@nullable`, `@unique` decorators in `reflect_schema.nox`. |
 | Exception Chaining (`raise ... from`, bare `raise`) | Supported | Verified in `errors.nox`, `types.nox`, `mapper.nox`, `migrations.nox`, `session.nox` preserving `Exception.cause`. |
-| Module Visibility (`__all__`) | Supported (fns/classes only) | Opt-in `__all__` enforced on `errors`, `types`, `mapper`, `reflect_schema`, `pool`, `migrations`. Modules exporting constants/enums (`value`, `metadata`, `dialects`, `query`, `session`, `relations`) omit `__all__` because `noxc 2.2.38` restricts `__all__` to module-defined functions and classes. |
+| Module Visibility (`__all__`) | Supported (fns, classes, constants & re-exports) | Complete opt-in `__all__` enforced across all Feather modules (`errors`, `types`, `value`, `metadata`, `dialects`, `query`, `mapper`, `reflect_schema`, `session`, `transaction`, `pool`, `migrations`, `relations`, `feather`) leveraging `v2.2.63` constant & facade re-export support. |
+| Stable List Handles (`v2.2.43`) | Supported | `self.idle_conns.append(fc)` updates field-held lists directly in `pool.nox` (`v2.2.43` list header redesign). |
+| Discard `_ = expr` & `nox.test.assert_false` | Supported | Verified discard statements and `assert_false` in `v2.2.63+` test suites (`flat_enums_test.nox`). |
 | Spread, Type Aliases & `:=` Inference | Supported | Verified `{**d1, **d2}`, `[*a, *b]`, non-generic module-level `type Alias = Target`, multi-line `from m import (...)`, and local `:=` inside functions (`2.2.20`–`2.2.22`). |
-| Zero-Alloc `nox.json.pos_*` & `sqlite.execute_script` | Supported | Verified tape navigation (`pos_root`/`pos_kind`/`pos_get`/`pos_at`) in `mapper.nox` and multi-statement SQLite DDL/DML via `Session.execute_script` (`2.1.195` + `2.2.4`). |
-| Pure-Nox Portability (`nox.json`, `nox.path`, `nox.crypto`) | Supported | Core modules intentionally avoid C-backed `nox.xxhash`, `nox.yyjson`, and `nox.pcre2` so compilation succeeds on WebAssembly and mobile targets. |
+| Zero-Alloc `nox.json.pos_*`, Depth Diagnostics & `nox.decimal` | Supported | Verified tape navigation (`pos_*`), >32 nesting depth diagnostics (`v2.2.152`), multi-statement `Session.execute_script`, SQLite embedded NUL text fidelity (`v2.2.63`), and lossless `Decimal <-> nox.decimal.Decimal` interop (`v2.2.158`). |
+| Pure-Nox Portability (`nox.json`, `nox.path`, `nox.crypto`, `nox.decimal`) | Supported | Core modules intentionally avoid C-backed `nox.xxhash`, `nox.yyjson`, and `nox.pcre2` so compilation succeeds on WebAssembly and mobile targets. |
 | Class Method Naming `release()` | Caution | Nox ARC codegen generates `@<mod>_<class>_release` as the destructor symbol. User methods named `release` collide with this symbol. Use `release_connection` or alternative names. |
 | Variable Name Shadowing Imported Modules | Caution | Avoid naming local variables identically to imported module names (e.g., use `cp` instead of `pool` when `pool` is an imported module). |
 | Formatter `noxc fmt` | Limitation | Do not run automated `noxc fmt` on files containing generic class headers without verifying diff. |

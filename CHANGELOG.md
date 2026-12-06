@@ -5,6 +5,21 @@ All notable changes to **Feather** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-06
+
+### Added
+- **Zero-Allocation Flat Companion Enums (`dialects.nox`, `metadata.nox`, `query.nox`, `session.nox`):**
+  - Added pure-variant flat enums (`noxc 2.2.61+` allocation-free scalar tags): `DialectKind`, `ColumnType`, `OrderDir`, `TxState`.
+  - Added `Dialect.kind_enum()`, `dialect_from_kind(k)`, `Column.type_enum()`, `SelectQuery.order_dir(col, dir)`, and `Transaction.state_enum()` alongside existing integer constants (`DIALECT_*`, `TYPE_*`, `ORDER_*`, `TX_STATE_*`) for 100% backward compatibility.
+- **Complete Module Encapsulation (`__all__` — `noxc 2.2.63+`):**
+  - Added `__all__` exports to all remaining modules (`value.nox`, `metadata.nox`, `dialects.nox`, `query.nox`, `session.nox`, `transaction.nox`, `relations.nox`, and top-level facade `feather.nox`) covering constants, enums, classes, functions, and facade re-exports.
+- **Exact Financial Decimal Bridge (`types.nox`, `feather.nox` — `nox.decimal` `v2.2.158`):**
+  - Added `Decimal.to_nox_decimal() -> nox.decimal.Decimal` and `from_nox_decimal(d: nox.decimal.Decimal) -> Decimal` connecting SQL string decimals with fast exact arithmetic while preserving `DecimalError` cause chains.
+- **Runtime Modernization & Tests (`noxc 2.2.194`):**
+  - Simplified `ConnectionPool.release_connection` (`pool.nox`) to use `self.idle_conns.append(fc)` directly via `v2.2.43` stable list handles.
+  - Added 3 new test suites (`flat_enums_test.nox`, `complete_visibility_test.nox`, `sqlite_nul_and_json_depth_test.nox`) verifying flat enums, full `__all__` exports, `Decimal <-> nox.decimal` arithmetic, `nox.test.assert_false`, `_ = expr` discard, `with self.guard as ...:` field context managers (`v2.2.63`), SQLite embedded NUL text fidelity (`v2.2.63`), and >32 JSON nesting depth diagnostics (`v2.2.152`).
+  - Updated CI/Release fallback compiler pins to `v2.2.194` and bumped `nox.json` to `0.5.0`.
+
 ## [0.4.0] - 2026-11-19
 
 ### Added

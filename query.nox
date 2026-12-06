@@ -10,6 +10,63 @@ import dialects
 from dialects import Dialect
 import nox.strings
 
+__all__: list[str] = [
+    "OP_EQ",
+    "OP_NEQ",
+    "OP_GT",
+    "OP_GTE",
+    "OP_LT",
+    "OP_LTE",
+    "OP_LIKE",
+    "OP_IS_NULL",
+    "OP_IS_NOT_NULL",
+    "OP_IN",
+    "LOGIC_AND",
+    "LOGIC_OR",
+    "ORDER_ASC",
+    "ORDER_DESC",
+    "JOIN_INNER",
+    "JOIN_LEFT",
+    "OrderDir",
+    "count_all",
+    "count_col",
+    "sum_col",
+    "avg_col",
+    "min_col",
+    "max_col",
+    "Predicate",
+    "eq",
+    "neq",
+    "gt",
+    "gte",
+    "lt",
+    "lte",
+    "like",
+    "is_null",
+    "is_not_null",
+    "is_in",
+    "in_vals",
+    "WhereClause",
+    "ParamCollector",
+    "compile_where_clause",
+    "JoinClause",
+    "CompiledQuery",
+    "SelectQuery",
+    "select_all",
+    "select",
+    "select_cols",
+    "Value",
+    "val_int",
+    "val_str",
+    "val_float",
+    "val_bool",
+    "val_null"
+]
+
+enum OrderDir:
+    Asc
+    Desc
+
 OP_EQ: int = 1
 OP_NEQ: int = 2
 OP_GT: int = 3
@@ -376,6 +433,13 @@ class SelectQuery:
         dirs.append(direction)
         self.order_dirs = dirs
         return self
+
+    def order_dir(self: SelectQuery, col: str, dir: OrderDir) -> SelectQuery:
+        match dir:
+            case OrderDir.Asc:
+                return self.order_by(col, ORDER_ASC)
+            case OrderDir.Desc:
+                return self.order_by(col, ORDER_DESC)
 
     def limit(self: SelectQuery, n: int) -> SelectQuery:
 

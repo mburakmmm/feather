@@ -8,6 +8,24 @@ import nox.strings
 import nox.db
 from nox.db import Row
 
+__all__: list[str] = [
+    "DIALECT_SQLITE",
+    "DIALECT_POSTGRES",
+    "DIALECT_MYSQL",
+    "DialectKind",
+    "Dialect",
+    "sqlite_dialect",
+    "postgres_dialect",
+    "mysql_dialect",
+    "get_dialect",
+    "dialect_from_kind"
+]
+
+enum DialectKind:
+    Sqlite
+    Postgres
+    Mysql
+
 DIALECT_SQLITE: int = 1
 DIALECT_POSTGRES: int = 2
 DIALECT_MYSQL: int = 3
@@ -19,6 +37,17 @@ class Dialect:
     def __init__(self: Dialect, kind: int, name: str) -> None:
         self.kind = kind
         self.name = name
+
+    def kind_enum(self: Dialect) -> DialectKind:
+        match self.kind:
+            case 1:
+                return DialectKind.Sqlite
+            case 2:
+                return DialectKind.Postgres
+            case 3:
+                return DialectKind.Mysql
+            case _:
+                raise DialectError("unknown dialect kind: " + str(self.kind))
 
     def quote_identifier(self: Dialect, id_name: str) -> str:
 
@@ -344,3 +373,12 @@ def get_dialect(kind: int) -> Dialect:
             return mysql_dialect()
         case _:
             raise DialectError("unsupported dialect kind: " + str(kind))
+
+def dialect_from_kind(k: DialectKind) -> Dialect:
+    match k:
+        case DialectKind.Sqlite:
+            return sqlite_dialect()
+        case DialectKind.Postgres:
+            return postgres_dialect()
+        case DialectKind.Mysql:
+            return mysql_dialect()

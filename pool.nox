@@ -155,9 +155,7 @@ class ConnectionPool:
                 pass
             return
 
-        idles: list[FeatherConn] = self.idle_conns
-        idles.append(fc)
-        self.idle_conns = idles
+        self.idle_conns.append(fc)
 
     def idle_count(self: ConnectionPool) -> int:
 

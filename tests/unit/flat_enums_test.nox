@@ -1,0 +1,94 @@
+# tests/unit/flat_enums_test.nox — Tests for zero-allocation flat enums, nox.test.assert_false, and _ = expr discard.
+
+import nox.test
+from feather import (
+    Dialect,
+    DialectKind,
+    dialect_from_kind,
+    sqlite_dialect,
+    postgres_dialect,
+    mysql_dialect,
+    Column,
+    ColumnType,
+    col_int,
+    col_str,
+    col_float,
+    col_bool,
+    SelectQuery,
+    CompiledQuery,
+    OrderDir,
+    select_all,
+    Session,
+    Transaction,
+    TxState,
+    Table,
+    table,
+    val_int,
+    val_str,
+    open_sqlite_memory
+)
+
+# 1. DialectKind flat enum round-trip and match dispatch
+d_sq: Dialect = dialect_from_kind(DialectKind.Sqlite)
+d_pg: Dialect = dialect_from_kind(DialectKind.Postgres)
+d_my: Dialect = dialect_from_kind(DialectKind.Mysql)
+
+nox.test.assert_eq_str(d_sq.name, "sqlite", "DialectKind.Sqlite creates sqlite dialect")
+nox.test.assert_eq_str(d_pg.name, "postgres", "DialectKind.Postgres creates postgres dialect")
+nox.test.assert_eq_str(d_my.name, "mysql", "DialectKind.Mysql creates mysql dialect")
+
+dk: DialectKind = postgres_dialect().kind_enum()
+matched_pg: bool = False
+match dk:
+    case DialectKind.Sqlite:
+        matched_pg = False
+    case DialectKind.Postgres:
+        matched_pg = True
+    case DialectKind.Mysql:
+        matched_pg = False
+nox.test.assert_true(matched_pg, "postgres_dialect().kind_enum() matches DialectKind.Postgres")
+nox.test.assert_false(sqlite_dialect().supports_returning(), "SQLite does not support RETURNING")
+
+# 2. ColumnType flat enum via .type_enum()
+c_int: Column = col_int("id", True)
+c_txt: Column = col_str("name")
+c_flt: Column = col_float("score")
+c_bln: Column = col_bool("active")
+
+nox.test.assert_true(c_int.type_enum() == ColumnType.Integer, "col_int maps to ColumnType.Integer")
+nox.test.assert_true(c_txt.type_enum() == ColumnType.Text, "col_str maps to ColumnType.Text")
+nox.test.assert_true(c_flt.type_enum() == ColumnType.Real, "col_float maps to ColumnType.Real")
+nox.test.assert_true(c_bln.type_enum() == ColumnType.Boolean, "col_bool maps to ColumnType.Boolean")
+
+# 3. OrderDir flat enum on SelectQuery.order_dir
+q_desc: CompiledQuery = select_all("items").order_dir("id", OrderDir.Desc).compile(sqlite_dialect())
+nox.test.assert_eq_str(q_desc.sql, "SELECT * FROM \"items\" ORDER BY \"id\" DESC", "OrderDir.Desc compiles ORDER BY DESC")
+
+q_asc: CompiledQuery = select_all("items").order_dir("id", OrderDir.Asc).compile(sqlite_dialect())
+nox.test.assert_eq_str(q_asc.sql, "SELECT * FROM \"items\" ORDER BY \"id\" ASC", "OrderDir.Asc compiles ORDER BY ASC")
+
+# 4. TxState lifecycle via Transaction.state_enum(), assert_false, and _ = expr discard
+tbl: Table = table("enum_tx_items", [col_int("id", True), col_str("label")])
+s: Session = open_sqlite_memory()
+s.create_table(tbl)
+
+tx1: Transaction = s.transaction()
+nox.test.assert_true(tx1.state_enum() == TxState.Idle, "fresh transaction is TxState.Idle")
+nox.test.assert_false(tx1.is_active(), "fresh transaction is not active")
+
+tx1.begin()
+nox.test.assert_true(tx1.state_enum() == TxState.Active, "begun transaction is TxState.Active")
+_ = s.insert(tbl, {"id": val_int(1), "label": val_str("committed")})
+tx1.commit()
+nox.test.assert_true(tx1.state_enum() == TxState.Committed, "committed transaction is TxState.Committed")
+nox.test.assert_false(tx1.is_active(), "committed transaction is no longer active")
+
+tx2: Transaction = s.transaction()
+tx2.begin()
+_ = s.insert(tbl, {"id": val_int(2), "label": val_str("rolled_back")})
+tx2.rollback()
+nox.test.assert_true(tx2.state_enum() == TxState.RolledBack, "rolled back transaction is TxState.RolledBack")
+nox.test.assert_eq_int(s.count(tbl), 1, "only committed row persists")
+
+s.close()
+print("flat_enums_test passed")
