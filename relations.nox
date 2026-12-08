@@ -78,6 +78,21 @@ def belongs_to(name: str, child_table: str, parent_table: str, foreign_key: str,
 def many_to_many(name: str, source_table: str, target_table: str, through_table: str, source_fk: str, target_fk: str, target_pk: str = "id") -> Relation:
     return Relation(name, REL_MANY_TO_MANY, source_table, target_table, source_fk, target_pk, through_table, target_fk)
 
+def _dedup_values(vals: list[Value]) -> list[Value]:
+    if len(vals) <= 1:
+        return vals
+    seen: dict[str, bool] = {}
+    out: list[Value] = []
+    i: int = 0
+    while i < len(vals):
+        v: Value = vals[i]
+        key: str = str(v.kind) + ":" + v.to_string()
+        if not seen.contains(key):
+            seen[key] = True
+            out.append(v)
+        i = i + 1
+    return out
+
 class RelationLoader:
     session: Session
 
@@ -95,22 +110,23 @@ class RelationLoader:
             empty: list[C] = []
             return empty
 
-        if len(parent_pk_vals) <= BATCH_CHUNK_SIZE:
+        unique_vals: list[Value] = _dedup_values(parent_pk_vals)
+        if len(unique_vals) <= BATCH_CHUNK_SIZE:
             q: SelectQuery = select_all(child_model.table.name)
-            q.where(is_in(fk_column, parent_pk_vals))
+            q.where(is_in(fk_column, unique_vals))
             return self.session.execute_query[C](child_model, q)
 
         # Large batch: slice into chunks of BATCH_CHUNK_SIZE and aggregate
         all_results: list[C] = []
         offset: int = 0
-        while offset < len(parent_pk_vals):
+        while offset < len(unique_vals):
             chunk: list[Value] = []
             end_idx: int = offset + BATCH_CHUNK_SIZE
-            if end_idx > len(parent_pk_vals):
-                end_idx = len(parent_pk_vals)
+            if end_idx > len(unique_vals):
+                end_idx = len(unique_vals)
             k: int = offset
             while k < end_idx:
-                chunk.append(parent_pk_vals[k])
+                chunk.append(unique_vals[k])
                 k = k + 1
             q_chunk: SelectQuery = select_all(child_model.table.name)
             q_chunk.where(is_in(fk_column, chunk))
@@ -144,7 +160,6 @@ class RelationLoader:
             if res.contains(parent_id):
                 sub: list[C] = res[parent_id]
                 sub.append(c)
-                res[parent_id] = sub
             else:
                 new_list: list[C] = [c]
                 res[parent_id] = new_list
@@ -173,7 +188,6 @@ class RelationLoader:
             if res.contains(parent_id):
                 sub: list[C] = res[parent_id]
                 sub.append(c)
-                res[parent_id] = sub
             else:
                 new_list: list[C] = [c]
                 res[parent_id] = new_list
@@ -200,21 +214,22 @@ class RelationLoader:
             empty: list[P] = []
             return empty
 
-        if len(fk_vals) <= BATCH_CHUNK_SIZE:
+        unique_vals: list[Value] = _dedup_values(fk_vals)
+        if len(unique_vals) <= BATCH_CHUNK_SIZE:
             q: SelectQuery = select_all(parent_model.table.name)
-            q.where(is_in(pk_column, fk_vals))
+            q.where(is_in(pk_column, unique_vals))
             return self.session.execute_query[P](parent_model, q)
 
         all_parents: list[P] = []
         offset_p: int = 0
-        while offset_p < len(fk_vals):
+        while offset_p < len(unique_vals):
             chunk_p: list[Value] = []
             end_p: int = offset_p + BATCH_CHUNK_SIZE
-            if end_p > len(fk_vals):
-                end_p = len(fk_vals)
+            if end_p > len(unique_vals):
+                end_p = len(unique_vals)
             k_p: int = offset_p
             while k_p < end_p:
-                chunk_p.append(fk_vals[k_p])
+                chunk_p.append(unique_vals[k_p])
                 k_p = k_p + 1
             q_chunk_p: SelectQuery = select_all(parent_model.table.name)
             q_chunk_p.where(is_in(pk_column, chunk_p))

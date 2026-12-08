@@ -1,0 +1,444 @@
+# benchmarks/feather_bench.nox — Repeatable benchmark suite for Feather hot paths.
+
+import nox.time
+import nox.sqlite
+import nox.strings
+import nox.json
+import feather
+from feather import (
+    Session,
+    Table,
+    Column,
+    Value,
+    DateTime,
+    Dialect,
+    SelectQuery,
+    CompiledQuery,
+    ConnectionPool,
+    RelationLoader,
+    sqlite_dialect,
+    open_sqlite_memory,
+    create_session,
+    create_sqlite_pool,
+    table,
+    col_int,
+    col_str,
+    col_float,
+    col_bool,
+    select,
+    eq,
+    gt,
+    lt,
+    like,
+    is_in,
+    val_int,
+    val_str,
+    val_float,
+    val_bool,
+    parse_iso_datetime
+)
+from mapper import Model, dataclass_model
+
+@dataclass
+@derive("json")
+class BenchRecord:
+    id: int
+    code: str
+    title: str
+    category: str
+    score: float
+    views: int
+    active: bool
+    note: str
+
+def _ms_from_ns(dt_ns: int) -> str:
+    ms_int: int = dt_ns // 1000000
+    rem_tenths: int = (dt_ns % 1000000) // 100000
+    return str(ms_int) + "." + str(rem_tenths) + " ms"
+
+def _print_result(name: str, iters: int, dt_ns: int) -> None:
+    ns_per_op: int = dt_ns // iters
+    print("BENCH|" + name + "|iters=" + str(iters) + "|total=" + _ms_from_ns(dt_ns) + "|ns_per_op=" + str(ns_per_op))
+
+def bench_insert_single_sqlite() -> None:
+    pool: ConnectionPool = create_sqlite_pool(":memory:", 1, False)
+    s: Session = pool.acquire()
+    tbl: Table = table("items", [
+        col_int("id", True, False, True),
+        col_str("name", False),
+        col_int("qty", False)
+    ])
+    s.create_table(tbl)
+
+    # Warmup
+    w: int = 0
+    while w < 50:
+        s.insert(tbl, {"name": val_str("w"), "qty": val_int(w)})
+        w = w + 1
+
+    iters: int = 5000
+    t0: int = nox.time.monotonic_ns()
+    s.execute_raw("BEGIN", [])
+    i: int = 0
+    last_id: int = 0
+    while i < iters:
+        last_id = s.insert(tbl, {"name": val_str("item"), "qty": val_int(i)})
+        i = i + 1
+    s.execute_raw("COMMIT", [])
+    t1: int = nox.time.monotonic_ns()
+    if last_id <= 0:
+        print("unexpected id")
+    _print_result("insert_single_sqlite", iters, t1 - t0)
+    pool.release_connection(s)
+    pool.close_force()
+
+def bench_insert_single_generic() -> None:
+    s: Session = open_sqlite_memory()
+    tbl: Table = table("items_g", [
+        col_int("id", True, False, True),
+        col_str("name", False),
+        col_int("qty", False)
+    ])
+    s.create_table(tbl)
+
+    w: int = 0
+    while w < 50:
+        s.insert(tbl, {"name": val_str("w"), "qty": val_int(w)})
+        w = w + 1
+
+    iters: int = 5000
+    t0: int = nox.time.monotonic_ns()
+    s.execute_raw("BEGIN", [])
+    i: int = 0
+    last_id: int = 0
+    while i < iters:
+        last_id = s.insert(tbl, {"name": val_str("item"), "qty": val_int(i)})
+        i = i + 1
+    s.execute_raw("COMMIT", [])
+    t1: int = nox.time.monotonic_ns()
+    if last_id <= 0:
+        print("unexpected id")
+    _print_result("insert_single_generic", iters, t1 - t0)
+    s.close()
+
+def bench_insert_many_500() -> None:
+    s: Session = open_sqlite_memory()
+    tbl: Table = table("bulk_items", [
+        col_int("id", True, False, True),
+        col_str("name", False),
+        col_int("qty", False),
+        col_bool("active", False)
+    ])
+    s.create_table(tbl)
+
+    batch: list[dict[str, Value]] = []
+    b: int = 0
+    while b < 500:
+        batch.append({"name": val_str("n"), "qty": val_int(b), "active": val_bool(True)})
+        b = b + 1
+
+    # Warmup
+    s.insert_many(tbl, batch)
+
+    batches: int = 20
+    t0: int = nox.time.monotonic_ns()
+    s.execute_raw("BEGIN", [])
+    i: int = 0
+    total_rows: int = 0
+    while i < batches:
+        total_rows = total_rows + s.insert_many(tbl, batch)
+        i = i + 1
+    s.execute_raw("COMMIT", [])
+    t1: int = nox.time.monotonic_ns()
+    if total_rows != 10000:
+        print("unexpected row count", total_rows)
+    _print_result("insert_many_500x20", batches * 500, t1 - t0)
+    s.close()
+
+def bench_select_compile_complex() -> None:
+    d: Dialect = sqlite_dialect()
+    ids: list[Value] = [val_int(1), val_int(2), val_int(3), val_int(4), val_int(5)]
+
+    w: int = 0
+    while w < 50:
+        qw: SelectQuery = select("records", ["id", "code", "COUNT(id)", "SUM(views)"])
+        qw.where(eq("active", val_bool(True)))
+        qw.and_where(gt("views", val_int(10)))
+        qw.and_where(lt("score", val_float(99.5)))
+        qw.and_where(like("code", "f%"))
+        qw.and_where(is_in("id", ids))
+        qw.order_by("id", 2)
+        qw.limit(50)
+        qw.offset(100)
+        cw: CompiledQuery = qw.compile(d)
+        if len(cw.sql) == 0:
+            print("empty")
+        w = w + 1
+
+    iters: int = 10000
+    t0: int = nox.time.monotonic_ns()
+    i: int = 0
+    acc_len: int = 0
+    while i < iters:
+        q: SelectQuery = select("records", ["id", "code", "COUNT(id)", "SUM(views)"])
+        q.where(eq("active", val_bool(True)))
+        q.and_where(gt("views", val_int(10)))
+        q.and_where(lt("score", val_float(99.5)))
+        q.and_where(like("code", "f%"))
+        q.and_where(is_in("id", ids))
+        q.order_by("id", 2)
+        q.limit(50)
+        q.offset(100)
+        c: CompiledQuery = q.compile(d)
+        acc_len = acc_len + len(c.sql)
+        i = i + 1
+    t1: int = nox.time.monotonic_ns()
+    if acc_len == 0:
+        print("unexpected")
+    _print_result("select_compile_complex", iters, t1 - t0)
+
+def bench_find_by_id_2000() -> None:
+    s: Session = open_sqlite_memory()
+    tbl: Table = table("lookup_tbl", [
+        col_int("id", True, False, True),
+        col_str("name", False),
+        col_int("score", False)
+    ])
+    s.create_table(tbl)
+    mdl: Model[int] = Model[int](
+        tbl,
+        lambda r: r.get_int(0),
+        lambda v: {"score": val_int(v)}
+    )
+    batch: list[dict[str, Value]] = []
+    k: int = 1
+    while k <= 200:
+        batch.append({"name": val_str("u" + str(k)), "score": val_int(k * 10)})
+        k = k + 1
+    s.insert_many(tbl, batch)
+
+    w: int = 0
+    while w < 50:
+        s.find_by_id[int](mdl, val_int((w % 200) + 1))
+        w = w + 1
+
+    iters: int = 10000
+    t0: int = nox.time.monotonic_ns()
+    i: int = 0
+    found_sum: int = 0
+    while i < iters:
+        res: int | None = s.find_by_id[int](mdl, val_int((i % 200) + 1))
+        if res is not None:
+            found_sum = found_sum + res
+        i = i + 1
+    t1: int = nox.time.monotonic_ns()
+    if found_sum <= 0:
+        print("unexpected")
+    _print_result("find_by_id", iters, t1 - t0)
+    s.close()
+
+def bench_decode_rows_dataclass() -> None:
+    s: Session = open_sqlite_memory()
+    tbl: Table = table("bench_records", [
+        col_int("id", True, False, True),
+        col_str("code", False),
+        col_str("title", False),
+        col_str("category", False),
+        col_float("score", False),
+        col_int("views", False),
+        col_bool("active", False),
+        col_str("note", False)
+    ])
+    s.create_table(tbl)
+    mdl: Model[BenchRecord] = dataclass_model[BenchRecord](
+        tbl,
+        lambda raw: BenchRecord.from_json(raw),
+        lambda obj: obj.to_json()
+    )
+
+    batch: list[dict[str, Value]] = []
+    k: int = 0
+    while k < 200:
+        batch.append({
+            "code": val_str("c" + str(k)),
+            "title": val_str("Title " + str(k)),
+            "category": val_str("db"),
+            "score": val_float(98.5),
+            "views": val_int(k * 3),
+            "active": val_bool(True),
+            "note": val_str("sample benchmark payload row")
+        })
+        k = k + 1
+
+    s.execute_raw("BEGIN", [])
+    b: int = 0
+    while b < 10:
+        s.insert_many(tbl, batch)
+        b = b + 1
+    s.execute_raw("COMMIT", [])
+
+    q: SelectQuery = select("bench_records", ["id", "code", "title", "category", "score", "views", "active", "note"])
+    # Warmup
+    warm: list[BenchRecord] = s.execute_query[BenchRecord](mdl, q)
+    if len(warm) != 2000:
+        print("unexpected row len", len(warm))
+
+    iters: int = 5
+    t0: int = nox.time.monotonic_ns()
+    total_decoded: int = 0
+    r: int = 0
+    while r < iters:
+        rows_out: list[BenchRecord] = s.execute_query[BenchRecord](mdl, q)
+        total_decoded = total_decoded + len(rows_out)
+        r = r + 1
+    t1: int = nox.time.monotonic_ns()
+    if total_decoded != 10000:
+        print("unexpected total_decoded", total_decoded)
+    _print_result("decode_rows_dataclass_10000", total_decoded, t1 - t0)
+    s.close()
+
+def bench_pool_acquire_release() -> None:
+    pool: ConnectionPool = create_sqlite_pool(":memory:", 16, False)
+    warm_list: list[Session] = []
+    i: int = 0
+    while i < 16:
+        warm_list.append(pool.acquire())
+        i = i + 1
+    j: int = 0
+    while j < 16:
+        pool.release_connection(warm_list[j])
+        j = j + 1
+
+    w: int = 0
+    while w < 100:
+        sw: Session = pool.acquire()
+        pool.release_connection(sw)
+        w = w + 1
+
+    iters: int = 50000
+    t0: int = nox.time.monotonic_ns()
+    k: int = 0
+    while k < iters:
+        s: Session = pool.acquire()
+        pool.release_connection(s)
+        k = k + 1
+    t1: int = nox.time.monotonic_ns()
+    _print_result("pool_acquire_release", iters, t1 - t0)
+    pool.close_force()
+
+def bench_stream_keyset_1000() -> None:
+    s: Session = open_sqlite_memory()
+    tbl: Table = table("stream_items", [
+        col_int("id", True, False, True),
+        col_str("name", False)
+    ])
+    s.create_table(tbl)
+    mdl: Model[int] = Model[int](
+        tbl,
+        lambda r: r.get_int(0),
+        lambda v: {"name": val_str("x")}
+    )
+
+    batch: list[dict[str, Value]] = []
+    k: int = 0
+    while k < 500:
+        batch.append({"name": val_str("row")})
+        k = k + 1
+    s.insert_many(tbl, batch)
+    s.insert_many(tbl, batch)
+
+    # Warmup
+    wc: int = 0
+    for _item in s.stream_keyset[int](mdl, "id", 50):
+        wc = wc + 1
+
+    t0: int = nox.time.monotonic_ns()
+    runs: int = 20
+    total: int = 0
+    r: int = 0
+    while r < runs:
+        for _id in s.stream_keyset[int](mdl, "id", 50):
+            total = total + 1
+        r = r + 1
+    t1: int = nox.time.monotonic_ns()
+    if total != 20000:
+        print("unexpected stream total", total)
+    _print_result("stream_keyset", total, t1 - t0)
+    s.close()
+
+def bench_relations_batch_dedup() -> None:
+    s: Session = open_sqlite_memory()
+    tbl: Table = table("child_notes", [
+        col_int("id", True, False, True),
+        col_int("parent_id", False),
+        col_str("body", False)
+    ])
+    s.create_table(tbl)
+    mdl: Model[int] = Model[int](
+        tbl,
+        lambda r: r.get_int(0),
+        lambda v: {"parent_id": val_int(v), "body": val_str("n")}
+    )
+    batch: list[dict[str, Value]] = []
+    k: int = 1
+    while k <= 100:
+        batch.append({"parent_id": val_int((k % 10) + 1), "body": val_str("note")})
+        k = k + 1
+    s.insert_many(tbl, batch)
+
+    dup_pks: list[Value] = []
+    d_i: int = 0
+    while d_i < 200:
+        dup_pks.append(val_int((d_i % 10) + 1))
+        d_i = d_i + 1
+
+    loader: RelationLoader = RelationLoader(s)
+    # Warmup
+    w_res: list[int] = loader.load_has_many_batch[int](mdl, "parent_id", dup_pks)
+    if len(w_res) != 100:
+        print("unexpected rel warmup", len(w_res))
+
+    iters: int = 200
+    t0: int = nox.time.monotonic_ns()
+    i: int = 0
+    cnt: int = 0
+    while i < iters:
+        res: list[int] = loader.load_has_many_batch[int](mdl, "parent_id", dup_pks)
+        cnt = cnt + len(res)
+        i = i + 1
+    t1: int = nox.time.monotonic_ns()
+    if cnt != 20000:
+        print("unexpected rel cnt", cnt)
+    _print_result("relations_batch_dedup", iters, t1 - t0)
+    s.close()
+
+def bench_parse_iso_datetime_5000() -> None:
+    w: int = 0
+    while w < 100:
+        _dt0: DateTime = parse_iso_datetime("2026-12-08T18:30:45Z")
+        w = w + 1
+
+    iters: int = 50000
+    t0: int = nox.time.monotonic_ns()
+    i: int = 0
+    y_acc: int = 0
+    while i < iters:
+        dt: DateTime = parse_iso_datetime("2026-12-08T18:30:45Z")
+        y_acc = y_acc + dt.year
+        i = i + 1
+    t1: int = nox.time.monotonic_ns()
+    if y_acc <= 0:
+        print("unexpected")
+    _print_result("parse_iso_datetime", iters, t1 - t0)
+
+print("=== FEATHER BENCHMARK SUITE ===")
+bench_insert_single_sqlite()
+bench_insert_single_generic()
+bench_insert_many_500()
+bench_select_compile_complex()
+bench_find_by_id_2000()
+bench_decode_rows_dataclass()
+bench_pool_acquire_release()
+bench_stream_keyset_1000()
+bench_relations_batch_dedup()
+bench_parse_iso_datetime_5000()

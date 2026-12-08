@@ -103,6 +103,7 @@ class Table:
     columns: list[Column]
     primary_key: str
     primary_keys: list[str]
+    col_map: dict[str, Column]
 
     def __init__(self: Table, name: str, columns: list[Column], primary_keys: list[str]) -> None:
         self.name = name
@@ -112,6 +113,13 @@ class Table:
             self.primary_key = primary_keys[0]
         else:
             self.primary_key = ""
+        m: dict[str, Column] = {}
+        i: int = 0
+        while i < len(columns):
+            c: Column = columns[i]
+            m[c.name] = c
+            i = i + 1
+        self.col_map = m
 
     def is_composite_pk(self: Table) -> bool:
         return len(self.primary_keys) > 1
@@ -120,16 +128,12 @@ class Table:
         return len(self.primary_keys) > 0
 
     def get_column(self: Table, col_name: str) -> Column | None:
-        i: int = 0
-        while i < len(self.columns):
-            if self.columns[i].name == col_name:
-                return self.columns[i]
-            i = i + 1
+        if self.col_map.contains(col_name):
+            return self.col_map[col_name]
         return None
 
     def has_column(self: Table, col_name: str) -> bool:
-        col: Column | None = self.get_column(col_name)
-        return col is not None
+        return self.col_map.contains(col_name)
 
     def column_names(self: Table) -> list[str]:
         names: list[str] = []

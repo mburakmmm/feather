@@ -171,10 +171,12 @@ from mapper import (
     row_get_float_by_name,
     row_get_bool_by_name,
     find_column_index,
+    row_column_indices,
     json_to_value,
     json_object_to_values,
     values_to_json,
     row_to_json,
+    row_to_json_with_indices,
     json_pos_get_str,
     json_pos_get_int,
     json_pos_get_float,
@@ -192,7 +194,9 @@ from session import (
     Session,
     FeatherConn,
     wrap_db_connection,
+    wrap_sqlite_connection,
     wrap_postgres_connection,
+    create_sqlite_session,
     create_postgres_session,
     safe_sqlite_path,
     compute_dirty_fields
@@ -259,7 +263,7 @@ def create_session(conn: DbConnection, dialect: Dialect, owns_conn: bool = True)
 # Convenience helper for opening an SQLite session
 def connect_sqlite(path: str) -> Session:
     c: nox.sqlite.Connection = nox.sqlite.open(path)
-    return create_session(c, sqlite_dialect(), True)
+    return create_sqlite_session(c, True)
 
 # Confined SQLite session helper using nox.path.safe_join
 def connect_sqlite_safe(root_dir: str, db_path: str) -> Session:
@@ -416,10 +420,12 @@ __all__: list[str] = [
     "row_get_float_by_name",
     "row_get_bool_by_name",
     "find_column_index",
+    "row_column_indices",
     "json_to_value",
     "json_object_to_values",
     "values_to_json",
     "row_to_json",
+    "row_to_json_with_indices",
     "json_pos_get_str",
     "json_pos_get_int",
     "json_pos_get_float",
@@ -432,7 +438,9 @@ __all__: list[str] = [
     "Session",
     "FeatherConn",
     "wrap_db_connection",
+    "wrap_sqlite_connection",
     "wrap_postgres_connection",
+    "create_sqlite_session",
     "create_postgres_session",
     "safe_sqlite_path",
     "compute_dirty_fields",

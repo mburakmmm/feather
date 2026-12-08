@@ -5,6 +5,25 @@ All notable changes to **Feather** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-08
+
+### Added
+- **Repeatable Benchmark Suite (`benchmarks/feather_bench.nox`):**
+  - Added 10 workloads measuring single/bulk inserts, complex query compilation, PK lookup, `dataclass_model` row decoding, pool acquire/release, keyset streaming, relation batch deduplication, and ISO-8601 parsing with `nox.time.monotonic_ns()`.
+- **SQLite Native RowID Hook & Column Layout Mapping (`session.nox`, `mapper.nox`, `feather.nox`):**
+  - Added `FeatherConn.last_insert_rowid()`, `wrap_sqlite_connection`, and `create_sqlite_session` (used by `connect_sqlite` and `create_sqlite_pool`).
+  - Added `row_column_indices(row, tbl)`, `row_to_json_with_indices(row, tbl, col_indices)`, and `Model.set_batch_decoder(bd)`.
+
+### Performance
+- **Session & SQL Execution (`session.nox`, `value.nox`):**
+  - Replaced full-SQL `nox.strings.upper(sql)` + token list allocation in `Session.execute_raw` with an $O(1)$ prefix scanner (`_detect_tx_control`).
+  - Eliminated the second `SELECT last_insert_rowid()` round-trip in `Session.insert()` when using `nox.sqlite.Connection.last_insert_rowid()`.
+  - Prebuilt non-PostgreSQL row placeholder templates in `insert_many()`, compiled base SQL once in `stream()` / `stream_rows()`, hoisted SQL templates + `pk_idx` out of `stream_keyset()`, added direct SQL paths for `find_by_id()` / `delete_by_id()`, and removed intermediate `SqlValue` allocation in `bind_value()`.
+- **Pool, Mapping, Query Builder, Relations & Metadata (`pool.nox`, `mapper.nox`, `query.nox`, `relations.nox`, `metadata.nox`, `types.nox`):**
+  - Switched `ConnectionPool.acquire()` from $O(N)$ list reconstruction to `self.idle_conns.pop()`.
+  - Computed column index maps once per batch in `dataclass_model[T]` and reduced `row_to_json()` from $O(C^2)$ to $O(C)$.
+  - Reused shared `_EMPTY_VALUES` across non-list predicates, replaced loop string concatenation with `nox.strings.join` / string slicing in `compile_where_clause` and `parse_iso_datetime`, skipped redundant validation in `SelectQuery.clone()`, indexed `Table.col_map` for $O(1)$ column lookup, and deduplicated foreign-key lists in `RelationLoader` batch loaders.
+
 ## [0.5.0] - 2026-12-06
 
 ### Added

@@ -175,7 +175,22 @@ def val_uuid(u: UUID) -> Value:
     return Value(VAL_STR, 0, 0.0, u.to_string(), False, False)
 
 def bind_value(stmt: Statement, idx: int, v: Value) -> None:
-    bind_sql_value(stmt, idx, v.to_enum())
+    match v.kind:
+        case 1:
+            stmt.bind_int(idx, v.i)
+        case 2:
+            stmt.bind_float(idx, v.f)
+        case 3:
+            stmt.bind_str(idx, v.s)
+        case 4:
+            if v.b:
+                stmt.bind_int(idx, 1)
+            else:
+                stmt.bind_int(idx, 0)
+        case 5:
+            stmt.bind_null(idx)
+        case _:
+            raise BindingError("unsupported value kind: " + str(v.kind))
 
 def format_bound_values(params: list[Value]) -> str:
     parts: list[str] = []

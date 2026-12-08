@@ -2,6 +2,7 @@
 
 import nox.db
 from nox.db import DbConnection, Row, Statement
+import nox.sqlite
 import nox.postgres
 from nox.postgres import PostgresError
 import nox.strings
@@ -30,12 +31,14 @@ __all__: list[str] = [
     "TxState",
     "FeatherConn",
     "wrap_db_connection",
+    "wrap_sqlite_connection",
     "wrap_postgres_connection",
     "Transaction",
     "Session",
     "compute_dirty_fields",
     "begin_transaction",
     "create_session",
+    "create_sqlite_session",
     "create_postgres_session",
     "safe_sqlite_path"
 ]
@@ -62,6 +65,9 @@ def _default_set_timeout(ms: int) -> None:
 def _default_cancel() -> bool:
     return False
 
+def _default_last_insert_rowid() -> int:
+    return -1
+
 class FeatherConn:
     prepare_fn: (str) -> Statement
     execute_fn: (str) -> int
@@ -72,6 +78,7 @@ class FeatherConn:
     set_statement_timeout_fn: (int) -> None
     set_lock_timeout_fn: (int) -> None
     cancel_fn: () -> bool
+    last_insert_rowid_fn: () -> int
 
     def __init__(self, prepare_fn: (str) -> Statement, execute_fn: (str) -> int, query_fn: (str) -> list[Row], close_fn: () -> None) -> None:
         self.prepare_fn = prepare_fn
@@ -83,6 +90,7 @@ class FeatherConn:
         self.set_statement_timeout_fn = _default_set_timeout
         self.set_lock_timeout_fn = _default_set_timeout
         self.cancel_fn = _default_cancel
+        self.last_insert_rowid_fn = _default_last_insert_rowid
 
     def prepare(self, sql: str) -> Statement:
         f: (str) -> Statement = self.prepare_fn
@@ -120,6 +128,10 @@ class FeatherConn:
         f: () -> bool = self.cancel_fn
         return f()
 
+    def last_insert_rowid(self) -> int:
+        f: () -> int = self.last_insert_rowid_fn
+        return f()
+
 def wrap_db_connection(conn: DbConnection) -> FeatherConn:
     def _prep(sql: str) -> Statement:
         return conn.prepare(sql)
@@ -130,6 +142,13 @@ def wrap_db_connection(conn: DbConnection) -> FeatherConn:
     def _close() -> None:
         conn.close()
     return FeatherConn(_prep, _exec, _query, _close)
+
+def wrap_sqlite_connection(conn: nox.sqlite.Connection) -> FeatherConn:
+    fc: FeatherConn = wrap_db_connection(conn)
+    def _last_rowid() -> int:
+        return conn.last_insert_rowid()
+    fc.last_insert_rowid_fn = _last_rowid
+    return fc
 
 def wrap_postgres_connection(conn: nox.postgres.Connection) -> FeatherConn:
     fc: FeatherConn = wrap_db_connection(conn)
@@ -150,22 +169,43 @@ def wrap_postgres_connection(conn: nox.postgres.Connection) -> FeatherConn:
     fc.cancel_fn = _cancel
     return fc
 
-def _extract_sql_tokens(sql: str) -> list[str]:
-    tokens: list[str] = []
-    curr: str = ""
+def _is_ws_or_semi(c: str) -> bool:
+    return c == " " or c == "\t" or c == "\n" or c == "\r" or c == ";"
+
+# Returns 0=normal, 1=BEGIN/START TRANSACTION, 2=COMMIT/END, 3=ROLLBACK in O(1) prefix scan.
+def _detect_tx_control(sql: str) -> int:
+    n: int = len(sql)
     i: int = 0
-    while i < len(sql):
-        c: str = sql[i]
-        if c == " " or c == "\t" or c == "\n" or c == "\r" or c == ";":
-            if len(curr) > 0:
-                tokens.append(curr)
-                curr = ""
-        else:
-            curr = curr + c
+    while i < n and _is_ws_or_semi(sql[i]):
         i = i + 1
-    if len(curr) > 0:
-        tokens.append(curr)
-    return tokens
+    if i >= n:
+        return 0
+    start1: int = i
+    while i < n and not _is_ws_or_semi(sql[i]):
+        if i - start1 > 10:
+            return 0
+        i = i + 1
+    t1: str = nox.strings.upper(sql[start1:i])
+    if t1 == "ROLLBACK":
+        return 3
+    if t1 == "BEGIN":
+        return 1
+    if t1 == "COMMIT" or t1 == "END":
+        return 2
+    if t1 == "START":
+        while i < n and _is_ws_or_semi(sql[i]):
+            i = i + 1
+        if i >= n:
+            return 0
+        start2: int = i
+        while i < n and not _is_ws_or_semi(sql[i]):
+            if i - start2 > 13:
+                return 0
+            i = i + 1
+        t2: str = nox.strings.upper(sql[start2:i])
+        if t2 == "TRANSACTION":
+            return 1
+    return 0
 
 class Transaction:
     session: Session
@@ -397,10 +437,8 @@ class Session:
         self.conn.execute(sql)
 
     def execute_raw(self, sql: str, params: list[Value]) -> int:
-        upper_sql: str = nox.strings.upper(sql)
-        tokens: list[str] = _extract_sql_tokens(upper_sql)
-
-        is_cleanup: bool = (len(tokens) > 0 and tokens[0] == "ROLLBACK")
+        tx_ctrl: int = _detect_tx_control(sql)
+        is_cleanup: bool = (tx_ctrl == 3)
         self._ensure_open(is_cleanup)
         affected: int = 0
         try:
@@ -417,16 +455,9 @@ class Session:
         except Exception as e:
             raise classify_driver_error(e.message) from e
 
-        first_token: str = ""
-        second_token: str = ""
-        if len(tokens) > 0:
-            first_token = tokens[0]
-        if len(tokens) > 1:
-            second_token = tokens[1]
-
-        if first_token == "BEGIN" or (first_token == "START" and second_token == "TRANSACTION"):
+        if tx_ctrl == 1:
             self.in_transaction = True
-        elif first_token == "COMMIT" or first_token == "ROLLBACK" or first_token == "END":
+        elif tx_ctrl == 2 or tx_ctrl == 3:
             self.in_transaction = False
         return affected
 
@@ -489,9 +520,12 @@ class Session:
 
         affected: int = self.execute_raw(sql, bound_vals)
 
-        # For SQLite, last_insert_rowid returns generated ID
+        # For SQLite, prefer driver last_insert_rowid() without a second SQL query
         if tbl.primary_key != "":
             if self.dialect.kind == DIALECT_SQLITE:
+                rid: int = self.conn.last_insert_rowid()
+                if rid >= 0:
+                    return rid
                 empty_params: list[Value] = []
                 r_rows: list[Row] = self.query_raw("SELECT last_insert_rowid()", empty_params)
                 if len(r_rows) > 0:
@@ -521,6 +555,15 @@ class Session:
             q_col_names.append(self.dialect.quote_identifier(col_names[c_idx]))
             c_idx = c_idx + 1
 
+        row_tpl: str = ""
+        if self.dialect.kind != DIALECT_POSTGRES:
+            tpl_phs: list[str] = []
+            t_i: int = 0
+            while t_i < len(col_names):
+                tpl_phs.append(self.dialect.placeholder(t_i))
+                t_i = t_i + 1
+            row_tpl = "(" + nox.strings.join(tpl_phs, ", ") + ")"
+
         row_placeholders: list[str] = []
         bound_vals: list[Value] = []
 
@@ -529,16 +572,26 @@ class Session:
             row_dict: dict[str, Value] = rows[r_idx]
             if len(row_dict) != len(col_names):
                 raise QueryBuildError("insert_many requires all rows to have the exact same column set: row " + str(r_idx) + " has " + str(len(row_dict)) + " columns, expected " + str(len(col_names)))
-            single_row_phs: list[str] = []
-            k: int = 0
-            while k < len(col_names):
-                c_name: str = col_names[k]
-                if not row_dict.contains(c_name):
-                    raise QueryBuildError("insert_many requires all rows to have the exact same column set: row " + str(r_idx) + " is missing column '" + c_name + "'")
-                bound_vals.append(row_dict[c_name])
-                single_row_phs.append(self.dialect.placeholder(len(bound_vals) - 1))
-                k = k + 1
-            row_placeholders.append("(" + nox.strings.join(single_row_phs, ", ") + ")")
+            if row_tpl != "":
+                k: int = 0
+                while k < len(col_names):
+                    c_name: str = col_names[k]
+                    if not row_dict.contains(c_name):
+                        raise QueryBuildError("insert_many requires all rows to have the exact same column set: row " + str(r_idx) + " is missing column '" + c_name + "'")
+                    bound_vals.append(row_dict[c_name])
+                    k = k + 1
+                row_placeholders.append(row_tpl)
+            else:
+                single_row_phs: list[str] = []
+                k_pg: int = 0
+                while k_pg < len(col_names):
+                    c_name_pg: str = col_names[k_pg]
+                    if not row_dict.contains(c_name_pg):
+                        raise QueryBuildError("insert_many requires all rows to have the exact same column set: row " + str(r_idx) + " is missing column '" + c_name_pg + "'")
+                    bound_vals.append(row_dict[c_name_pg])
+                    single_row_phs.append(self.dialect.placeholder(len(bound_vals) - 1))
+                    k_pg = k_pg + 1
+                row_placeholders.append("(" + nox.strings.join(single_row_phs, ", ") + ")")
             r_idx = r_idx + 1
 
         q_table: str = self.dialect.quote_identifier(tbl.name)
@@ -653,11 +706,15 @@ class Session:
         return self.execute_raw(sql, collector.params)
 
     def delete_by_id(self, tbl: Table, id_val: Value) -> int:
+        self._ensure_open()
         if tbl.primary_key == "":
             raise QueryBuildError("table " + tbl.name + " has no primary key defined")
-        wc: WhereClause = WhereClause()
-        wc.add(eq(tbl.primary_key, id_val), 1)
-        return self.delete(tbl, wc)
+        q_table: str = self.dialect.quote_identifier(tbl.name)
+        q_pk: str = self.dialect.quote_identifier(tbl.primary_key)
+        ph0: str = self.dialect.placeholder(0)
+        sql: str = "DELETE FROM " + q_table + " WHERE " + q_pk + " = " + ph0
+        params: list[Value] = [id_val]
+        return self.execute_raw(sql, params)
 
     def delete_by_pk(self, tbl: Table, pk_values: dict[str, Value]) -> int:
         if len(tbl.primary_keys) == 0:
@@ -710,6 +767,10 @@ class Session:
         base_offset: int = q.offset_val
         if base_offset < 0:
             base_offset = 0
+        base_q: SelectQuery = q.clone()
+        base_q.limit_val = -1
+        base_q.offset_val = -1
+        base_compiled: CompiledQuery = base_q.compile(self.dialect)
         yielded: int = 0
         cur_offset: int = base_offset
 
@@ -722,13 +783,12 @@ class Session:
                 if rem < take:
                     take = rem
 
-            chunk_q: SelectQuery = q.clone()
-            chunk_q.limit(take)
-            chunk_q.offset(cur_offset)
-            items: list[T] = self.execute_query[T](model, chunk_q)
-            if len(items) == 0:
+            chunk_sql: str = base_compiled.sql + self.dialect.limit_offset_sql(take, cur_offset)
+            rows: list[Row] = self.query_raw(chunk_sql, base_compiled.params)
+            if len(rows) == 0:
                 break
 
+            items: list[T] = model.decode_rows(rows)
             idx: int = 0
             while idx < len(items):
                 yield items[idx]
@@ -747,6 +807,10 @@ class Session:
         base_offset: int = q.offset_val
         if base_offset < 0:
             base_offset = 0
+        base_q: SelectQuery = q.clone()
+        base_q.limit_val = -1
+        base_q.offset_val = -1
+        base_compiled: CompiledQuery = base_q.compile(self.dialect)
         yielded: int = 0
         cur_offset: int = base_offset
 
@@ -759,11 +823,8 @@ class Session:
                 if rem < take:
                     take = rem
 
-            chunk_q: SelectQuery = q.clone()
-            chunk_q.limit(take)
-            chunk_q.offset(cur_offset)
-            compiled: CompiledQuery = chunk_q.compile(self.dialect)
-            rows: list[Row] = self.query_raw(compiled.sql, compiled.params)
+            chunk_sql: str = base_compiled.sql + self.dialect.limit_offset_sql(take, cur_offset)
+            rows: list[Row] = self.query_raw(chunk_sql, base_compiled.params)
             if len(rows) == 0:
                 break
 
@@ -783,40 +844,49 @@ class Session:
         assert_valid_identifier(pk_col, "keyset primary key")
         self._ensure_open()
 
+        is_int_pk: bool = False
+        if model.table.col_map.contains(pk_col):
+            pk_col_meta: Column = model.table.col_map[pk_col]
+            if pk_col_meta.data_type == TYPE_INTEGER:
+                is_int_pk = True
+
+        q_table: str = self.dialect.quote_identifier(model.table.name)
+        q_pk: str = self.dialect.quote_identifier(pk_col)
+        lim_sql: str = self.dialect.limit_offset_sql(chunk_size, -1)
+        ph0: str = self.dialect.placeholder(0)
+        first_sql: str = "SELECT * FROM " + q_table + " ORDER BY " + q_pk + " ASC" + lim_sql
+        next_sql: str = "SELECT * FROM " + q_table + " WHERE " + q_pk + " > " + ph0 + " ORDER BY " + q_pk + " ASC" + lim_sql
+        empty_params: list[Value] = []
+
+        pk_idx: int = -1
         has_last: bool = False
         last_pk: Value = val_null()
         while True:
-            q: SelectQuery = select_all(model.table.name)
+            rows: list[Row] = []
             if has_last:
-                q.where(gt(pk_col, last_pk))
-            q.order_by(pk_col, ORDER_ASC)
-            q.limit(chunk_size)
-            compiled: CompiledQuery = q.compile(self.dialect)
-            rows: list[Row] = self.query_raw(compiled.sql, compiled.params)
+                params: list[Value] = [last_pk]
+                rows = self.query_raw(next_sql, params)
+            else:
+                rows = self.query_raw(first_sql, empty_params)
             if len(rows) == 0:
                 break
 
             last_row: Row = rows[len(rows) - 1]
-            pk_idx: int = mapper.find_column_index(last_row, pk_col)
             if pk_idx < 0:
-                raise QueryBuildError("keyset column '" + pk_col + "' missing from query result")
+                pk_idx = mapper.find_column_index(last_row, pk_col)
+                if pk_idx < 0:
+                    raise QueryBuildError("keyset column '" + pk_col + "' missing from query result")
 
-            is_int_pk: bool = False
-            ci: int = 0
-            while ci < len(model.table.columns):
-                c: Column = model.table.columns[ci]
-                if c.name == pk_col and c.data_type == TYPE_INTEGER:
-                    is_int_pk = True
-                ci = ci + 1
             if is_int_pk:
                 last_pk = val_int(last_row.get_int(pk_idx))
             else:
                 last_pk = val_str(last_row.get_str(pk_idx))
             has_last = True
 
+            decoded: list[T] = model.decode_rows(rows)
             i: int = 0
-            while i < len(rows):
-                yield model.decode(rows[i])
+            while i < len(decoded):
+                yield decoded[i]
                 i = i + 1
 
             if len(rows) < chunk_size:
@@ -827,14 +897,17 @@ class Session:
         return self.execute_query[T](model, q)
 
     def find_by_id[T](self, model: Model[T], id_val: Value) -> T | None:
+        self._ensure_open()
         if model.table.primary_key == "":
             raise QueryBuildError("table " + model.table.name + " has no primary key defined")
-        q: SelectQuery = select_all(model.table.name)
-        q.where(eq(model.table.primary_key, id_val))
-        q.limit(1)
-        res: list[T] = self.execute_query[T](model, q)
-        if len(res) > 0:
-            return res[0]
+        q_table: str = self.dialect.quote_identifier(model.table.name)
+        q_pk: str = self.dialect.quote_identifier(model.table.primary_key)
+        ph0: str = self.dialect.placeholder(0)
+        sql: str = "SELECT * FROM " + q_table + " WHERE " + q_pk + " = " + ph0 + self.dialect.limit_offset_sql(1, -1)
+        params: list[Value] = [id_val]
+        rows: list[Row] = self.query_raw(sql, params)
+        if len(rows) > 0:
+            return model.decode(rows[0])
         return None
 
     def find_by_pk[T](self, model: Model[T], pk_values: dict[str, Value]) -> T | None:
@@ -889,6 +962,10 @@ def begin_transaction(s: Session) -> Transaction:
 def create_session(conn: DbConnection, dialect: Dialect, owns_conn: bool = True) -> Session:
     fc: FeatherConn = wrap_db_connection(conn)
     return Session(fc, dialect, owns_conn)
+
+def create_sqlite_session(conn: nox.sqlite.Connection, owns_conn: bool = True) -> Session:
+    fc: FeatherConn = wrap_sqlite_connection(conn)
+    return Session(fc, dialects.sqlite_dialect(), owns_conn)
 
 def create_postgres_session(conn: nox.postgres.Connection, dialect: Dialect, owns_conn: bool = True) -> Session:
     fc: FeatherConn = wrap_postgres_connection(conn)

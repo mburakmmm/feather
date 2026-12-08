@@ -146,18 +146,14 @@ def parse_iso_datetime(s: str) -> DateTime:
     if len(trimmed) < 19:
         raise MappingError("invalid ISO datetime string (too short): " + s)
 
-    y_str: str = ""
-    i: int = 0
-    while i < 4:
-        y_str = y_str + trimmed[i]
-        i = i + 1
-    m_str: str = trimmed[5] + trimmed[6]
-    d_str: str = trimmed[8] + trimmed[9]
-    h_str: str = trimmed[11] + trimmed[12]
-    min_str: str = trimmed[14] + trimmed[15]
-    s_str: str = trimmed[17] + trimmed[18]
-
-    return DateTime(int(y_str), int(m_str), int(d_str), int(h_str), int(min_str), int(s_str))
+    return DateTime(
+        int(trimmed[0:4]),
+        int(trimmed[5:7]),
+        int(trimmed[8:10]),
+        int(trimmed[11:13]),
+        int(trimmed[14:16]),
+        int(trimmed[17:19])
+    )
 
 # ---------------------------------------------------------------------------
 # 3. UUID (36-character canonical 8-4-4-4-12 hex string)

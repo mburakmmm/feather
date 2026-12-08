@@ -3,7 +3,7 @@
 import dialects
 from dialects import Dialect, sqlite_dialect
 import session
-from session import Session, FeatherConn, wrap_db_connection, safe_sqlite_path
+from session import Session, FeatherConn, wrap_sqlite_connection, safe_sqlite_path
 import errors
 from errors import PoolError
 import nox.sqlite
@@ -73,14 +73,7 @@ class ConnectionPool:
 
         # Re-use healthy idle connections first
         while len(self.idle_conns) > 0 and conn is None:
-            last_idx: int = len(self.idle_conns) - 1
-            candidate: FeatherConn = self.idle_conns[last_idx]
-            new_idles: list[FeatherConn] = []
-            i: int = 0
-            while i < last_idx:
-                new_idles.append(self.idle_conns[i])
-                i = i + 1
-            self.idle_conns = new_idles
+            candidate: FeatherConn = self.idle_conns.pop()
 
             # Lightweight health check: verify connection liveness
             is_alive: bool = candidate.is_ok()
@@ -208,7 +201,7 @@ def create_pool(factory: () -> FeatherConn, dialect: Dialect, max_connections: i
 def create_sqlite_pool(db_path: str, max_connections: int = 10, ping_on_acquire: bool = True) -> ConnectionPool:
     def _sqlite_factory() -> FeatherConn:
         conn: nox.sqlite.Connection = nox.sqlite.open(db_path)
-        return wrap_db_connection(conn)
+        return wrap_sqlite_connection(conn)
     return create_pool(_sqlite_factory, sqlite_dialect(), max_connections, ping_on_acquire)
 
 def create_safe_sqlite_pool(root_dir: str, db_path: str, max_connections: int = 10, ping_on_acquire: bool = True) -> ConnectionPool:

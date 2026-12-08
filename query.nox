@@ -113,6 +113,8 @@ def max_col(col: str) -> str:
     assert_valid_identifier(col, "max column")
     return "MAX(" + col + ")"
 
+_EMPTY_VALUES: list[Value] = []
+
 class Predicate:
     col_name: str
     op: int
@@ -127,40 +129,31 @@ class Predicate:
         self.val_list = val_list
 
 def eq(col: str, val: Value) -> Predicate:
-    empty_list: list[Value] = []
-    return Predicate(col, OP_EQ, val, empty_list)
+    return Predicate(col, OP_EQ, val, _EMPTY_VALUES)
 
 def neq(col: str, val: Value) -> Predicate:
-    empty_list: list[Value] = []
-    return Predicate(col, OP_NEQ, val, empty_list)
+    return Predicate(col, OP_NEQ, val, _EMPTY_VALUES)
 
 def gt(col: str, val: Value) -> Predicate:
-    empty_list: list[Value] = []
-    return Predicate(col, OP_GT, val, empty_list)
+    return Predicate(col, OP_GT, val, _EMPTY_VALUES)
 
 def gte(col: str, val: Value) -> Predicate:
-    empty_list: list[Value] = []
-    return Predicate(col, OP_GTE, val, empty_list)
+    return Predicate(col, OP_GTE, val, _EMPTY_VALUES)
 
 def lt(col: str, val: Value) -> Predicate:
-    empty_list: list[Value] = []
-    return Predicate(col, OP_LT, val, empty_list)
+    return Predicate(col, OP_LT, val, _EMPTY_VALUES)
 
 def lte(col: str, val: Value) -> Predicate:
-    empty_list: list[Value] = []
-    return Predicate(col, OP_LTE, val, empty_list)
+    return Predicate(col, OP_LTE, val, _EMPTY_VALUES)
 
 def like(col: str, pattern: str) -> Predicate:
-    empty_list: list[Value] = []
-    return Predicate(col, OP_LIKE, val_str(pattern), empty_list)
+    return Predicate(col, OP_LIKE, val_str(pattern), _EMPTY_VALUES)
 
 def is_null(col: str) -> Predicate:
-    empty_list: list[Value] = []
-    return Predicate(col, OP_IS_NULL, val_null(), empty_list)
+    return Predicate(col, OP_IS_NULL, val_null(), _EMPTY_VALUES)
 
 def is_not_null(col: str) -> Predicate:
-    empty_list: list[Value] = []
-    return Predicate(col, OP_IS_NOT_NULL, val_null(), empty_list)
+    return Predicate(col, OP_IS_NOT_NULL, val_null(), _EMPTY_VALUES)
 
 def is_in(col: str, vals: list[Value]) -> Predicate:
     return Predicate(col, OP_IN, val_null(), vals)
@@ -222,7 +215,8 @@ class ParamCollector:
         return len(self.params)
 
 def compile_where_clause(wc: WhereClause, dialect: Dialect, collector: ParamCollector) -> str:
-    sql: str = ""
+    parts: list[str] = []
+    has_sql: bool = False
     p_ptr: int = 0
     g_ptr: int = 0
     e_idx: int = 0
@@ -235,31 +229,36 @@ def compile_where_clause(wc: WhereClause, dialect: Dialect, collector: ParamColl
             if not grp.is_empty():
                 inner_sql: str = compile_where_clause(grp, dialect, collector)
                 if len(inner_sql) > 0:
-                    if len(sql) > 0:
+                    if has_sql:
                         if g_log == LOGIC_OR:
-                            sql = sql + " OR "
+                            parts.append(" OR ")
                         else:
-                            sql = sql + " AND "
-                    sql = sql + "(" + inner_sql + ")"
+                            parts.append(" AND ")
+                    parts.append("(")
+                    parts.append(inner_sql)
+                    parts.append(")")
+                    has_sql = True
         else:
             pred: Predicate = wc.predicates[p_ptr]
             p_log: int = wc.logics[p_ptr]
             p_ptr = p_ptr + 1
-            if len(sql) > 0:
+            if has_sql:
                 if p_log == LOGIC_OR:
-                    sql = sql + " OR "
+                    parts.append(" OR ")
                 else:
-                    sql = sql + " AND "
+                    parts.append(" AND ")
 
             q_col: str = dialect.quote_identifier(pred.col_name)
 
             if pred.op == OP_IS_NULL:
-                sql = sql + q_col + " IS NULL"
+                parts.append(q_col)
+                parts.append(" IS NULL")
             elif pred.op == OP_IS_NOT_NULL:
-                sql = sql + q_col + " IS NOT NULL"
+                parts.append(q_col)
+                parts.append(" IS NOT NULL")
             elif pred.op == OP_IN:
                 if len(pred.val_list) == 0:
-                    sql = sql + "1 = 0"
+                    parts.append("1 = 0")
                 else:
                     in_placeholders: list[str] = []
                     k: int = 0
@@ -267,7 +266,10 @@ def compile_where_clause(wc: WhereClause, dialect: Dialect, collector: ParamColl
                         in_placeholders.append(dialect.placeholder(collector.count()))
                         collector.add(pred.val_list[k])
                         k = k + 1
-                    sql = sql + q_col + " IN (" + nox.strings.join(in_placeholders, ", ") + ")"
+                    parts.append(q_col)
+                    parts.append(" IN (")
+                    parts.append(nox.strings.join(in_placeholders, ", "))
+                    parts.append(")")
             else:
                 op_str: str = " = "
                 if pred.op == OP_NEQ:
@@ -285,11 +287,15 @@ def compile_where_clause(wc: WhereClause, dialect: Dialect, collector: ParamColl
 
                 placeholder: str = dialect.placeholder(collector.count())
                 collector.add(pred.val)
-                sql = sql + q_col + op_str + placeholder
+                parts.append(q_col)
+                parts.append(op_str)
+                parts.append(placeholder)
+
+            has_sql = True
 
         e_idx = e_idx + 1
 
-    return sql
+    return nox.strings.join(parts, "")
 
 class JoinClause:
     join_type: int
@@ -326,27 +332,24 @@ class SelectQuery:
     group_cols: list[str]
     having_clause: WhereClause
 
-    def __init__(self: SelectQuery, table_name: str, columns: list[str]) -> None:
-        assert_valid_identifier(table_name, "query table")
-        i: int = 0
-        while i < len(columns):
-            c: str = columns[i]
-            if c != "*" and c != "COUNT(*)":
-                if (nox.strings.starts_with(c, "COUNT(") or
-                    nox.strings.starts_with(c, "SUM(") or
-                    nox.strings.starts_with(c, "AVG(") or
-                    nox.strings.starts_with(c, "MIN(") or
-                    nox.strings.starts_with(c, "MAX(")) and nox.strings.ends_with(c, ")"):
-                    paren_idx: int = nox.strings.index_of(c, "(")
-                    inner_col: str = ""
-                    k_in: int = paren_idx + 1
-                    while k_in < len(c) - 1:
-                        inner_col = inner_col + c[k_in]
-                        k_in = k_in + 1
-                    assert_valid_identifier(inner_col, "aggregate column")
-                else:
-                    assert_valid_identifier(c, "query select column")
-            i = i + 1
+    def __init__(self: SelectQuery, table_name: str, columns: list[str], skip_validation: bool = False) -> None:
+        if not skip_validation:
+            assert_valid_identifier(table_name, "query table")
+            i: int = 0
+            while i < len(columns):
+                c: str = columns[i]
+                if c != "*" and c != "COUNT(*)":
+                    if (nox.strings.starts_with(c, "COUNT(") or
+                        nox.strings.starts_with(c, "SUM(") or
+                        nox.strings.starts_with(c, "AVG(") or
+                        nox.strings.starts_with(c, "MIN(") or
+                        nox.strings.starts_with(c, "MAX(")) and nox.strings.ends_with(c, ")"):
+                        paren_idx: int = nox.strings.index_of(c, "(")
+                        inner_col: str = c[paren_idx + 1:len(c) - 1]
+                        assert_valid_identifier(inner_col, "aggregate column")
+                    else:
+                        assert_valid_identifier(c, "query select column")
+                i = i + 1
         self.table_name = table_name
         self.columns = columns
         self.where_clause = WhereClause()
@@ -380,11 +383,7 @@ class SelectQuery:
                     nox.strings.starts_with(c, "MIN(") or
                     nox.strings.starts_with(c, "MAX(")) and nox.strings.ends_with(c, ")"):
                     paren_idx: int = nox.strings.index_of(c, "(")
-                    inner_col: str = ""
-                    k_in: int = paren_idx + 1
-                    while k_in < len(c) - 1:
-                        inner_col = inner_col + c[k_in]
-                        k_in = k_in + 1
+                    inner_col: str = c[paren_idx + 1:len(c) - 1]
                     assert_valid_identifier(inner_col, "aggregate column")
                 else:
                     assert_valid_identifier(c, "query select column")
@@ -468,7 +467,7 @@ class SelectQuery:
         cols_copy: list[str] = []
         for c in self.columns:
             cols_copy.append(c)
-        q: SelectQuery = SelectQuery(self.table_name, cols_copy)
+        q: SelectQuery = SelectQuery(self.table_name, cols_copy, True)
         q.where_clause = self.where_clause
         for oc in self.order_cols:
             q.order_cols.append(oc)
@@ -517,17 +516,8 @@ class SelectQuery:
                       nox.strings.starts_with(c, "MIN(") or
                       nox.strings.starts_with(c, "MAX(")) and nox.strings.ends_with(c, ")"):
                     paren_idx: int = nox.strings.index_of(c, "(")
-                    fn_name: str = ""
-                    k_fn: int = 0
-                    while k_fn < paren_idx:
-                        fn_name = fn_name + c[k_fn]
-                        k_fn = k_fn + 1
-                    inner_col: str = ""
-                    k_in: int = paren_idx + 1
-                    while k_in < len(c) - 1:
-                        inner_col = inner_col + c[k_in]
-                        k_in = k_in + 1
-                    assert_valid_identifier(inner_col, "aggregate column")
+                    fn_name: str = c[0:paren_idx]
+                    inner_col: str = c[paren_idx + 1:len(c) - 1]
                     col_parts.append(fn_name + "(" + dialect.quote_identifier(inner_col) + ")")
                 else:
                     col_parts.append(dialect.quote_identifier(c))

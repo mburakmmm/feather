@@ -30,6 +30,7 @@ __all__: list[str] = [
     "row_get_uuid",
     "row_get_opt_uuid",
     "find_column_index",
+    "row_column_indices",
     "row_get_int_by_name",
     "row_get_str_by_name",
     "row_get_float_by_name",
@@ -42,6 +43,7 @@ __all__: list[str] = [
     "json_object_to_values",
     "values_to_json",
     "row_to_json",
+    "row_to_json_with_indices",
     "dataclass_model",
     "json_pos_get_str",
     "json_pos_get_int",
@@ -136,6 +138,26 @@ def find_column_index(row: Row, col_name: str) -> int:
         i = i + 1
     return -1
 
+def row_column_indices(row: Row, tbl: Table) -> list[int]:
+    n: int = row.column_count()
+    name_to_idx: dict[str, int] = {}
+    i: int = 0
+    while i < n:
+        name: str = row.column_name(i)
+        if not name_to_idx.contains(name):
+            name_to_idx[name] = i
+        i = i + 1
+    out: list[int] = []
+    j: int = 0
+    while j < len(tbl.columns):
+        c_name: str = tbl.columns[j].name
+        if name_to_idx.contains(c_name):
+            out.append(name_to_idx[c_name])
+        else:
+            out.append(-1)
+        j = j + 1
+    return out
+
 def row_get_int_by_name(row: Row, col_name: str) -> int:
     idx: int = find_column_index(row, col_name)
     if idx < 0:
@@ -164,11 +186,23 @@ class Model[T]:
     table: Table
     decoder: (Row) -> T
     encoder: (T) -> dict[str, Value]
+    has_batch_decoder: bool
+    batch_decoder: (list[Row]) -> list[T]
 
     def __init__(self, table: Table, decoder: (Row) -> T, encoder: (T) -> dict[str, Value]) -> None:
         self.table = table
         self.decoder = decoder
         self.encoder = encoder
+        self.has_batch_decoder = False
+        def _noop_batch(rows: list[Row]) -> list[T]:
+            empty: list[T] = []
+            return empty
+        self.batch_decoder = _noop_batch
+
+    def set_batch_decoder(self, bd: (list[Row]) -> list[T]) -> Model[T]:
+        self.batch_decoder = bd
+        self.has_batch_decoder = True
+        return self
 
     def decode(self, row: Row) -> T:
 
@@ -181,7 +215,9 @@ class Model[T]:
         return e(obj)
 
     def decode_rows(self, rows: list[Row]) -> list[T]:
-
+        if self.has_batch_decoder:
+            bd: (list[Row]) -> list[T] = self.batch_decoder
+            return bd(rows)
         out: list[T] = []
         i: int = 0
         while i < len(rows):
@@ -278,13 +314,13 @@ def values_to_json(vals: ParamMap) -> str:
     w.end_object()
     return w.build()
 
-def row_to_json(row: Row, tbl: Table) -> str:
+def row_to_json_with_indices(row: Row, tbl: Table, col_indices: list[int]) -> str:
     w: JsonWriter = JsonWriter()
     w.begin_object()
     i: int = 0
     while i < len(tbl.columns):
         col: Column = tbl.columns[i]
-        idx: int = find_column_index(row, col.name)
+        idx: int = col_indices[i]
         if idx >= 0:
             w.write_key(col.name)
             if row_is_null(row, idx):
@@ -305,12 +341,27 @@ def row_to_json(row: Row, tbl: Table) -> str:
     w.end_object()
     return w.build()
 
+def row_to_json(row: Row, tbl: Table) -> str:
+    return row_to_json_with_indices(row, tbl, row_column_indices(row, tbl))
+
 def dataclass_model[T](tbl: Table, from_json_fn: (str) -> T, to_json_fn: (T) -> str) -> Model[T]:
-    return Model[T](
+    def _decode_batch(rows: list[Row]) -> list[T]:
+        out: list[T] = []
+        if len(rows) == 0:
+            return out
+        col_indices: list[int] = row_column_indices(rows[0], tbl)
+        i: int = 0
+        while i < len(rows):
+            out.append(from_json_fn(row_to_json_with_indices(rows[i], tbl, col_indices)))
+            i = i + 1
+        return out
+
+    m: Model[T] = Model[T](
         tbl,
         lambda r: from_json_fn(row_to_json(r, tbl)),
         lambda obj: json_object_to_values(to_json_fn(obj))
     )
+    return m.set_batch_decoder(_decode_batch)
 
 def json_pos_get_str(json_text: str, key: str) -> str:
     root: JsonValue = json_parse(json_text)
